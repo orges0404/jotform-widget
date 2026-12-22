@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Service time list</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: transparent; }
+  body { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #2c3345; }
+  #app { padding: 4px; }
+  .row { margin: 0 0 20px; padding: 0 0 20px; border: 0; border-bottom: 1px solid #d5d9e2; min-width: 0; }
+  .row:last-child { border-bottom: 0; padding-bottom: 0; }
+  .field { margin-bottom: 16px; }
+  .field[hidden] { display: none; }
+  label { display: block; margin-bottom: 8px; font-size: 14px; color: #57647e; }
+  /* 16px stops iPhones zooming in when a field is tapped */
+  select, input {
+    display: block; width: 100%; min-width: 0; height: 44px; padding: 0 12px;
+    font: inherit; font-size: 16px; color: #2c3345; text-align: left;
+    background-color: #fff; border: 1px solid #b8bdc9; border-radius: 4px;
+  }
+  input { -webkit-appearance: none; appearance: none; }
+  input::-webkit-date-and-time-value { text-align: left; }
+  select:focus, input:focus { outline: 2px solid #4277ff; outline-offset: 0; border-color: #4277ff; }
+  .bad select, .bad input { border-color: #c9252d; }
+  .error { margin: 6px 0 0; font-size: 13px; color: #c9252d; }
+  button { font: inherit; font-size: 14px; min-height: 44px; border-radius: 4px; cursor: pointer; }
+  button:focus-visible { outline: 2px solid #4277ff; outline-offset: 2px; }
+  #add { padding: 0 18px; color: #fff; background: #252d5b; border: 0; }
+  .remove { padding: 0 12px; color: #a81e25; background: none; border: 1px solid #d9a3a6; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="rows"></div>
+  <button type="button" id="add">+ Add Row</button>
+</div>
+
+<script src="https://js.jotform.com/JotFormCustomWidget.min.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  // Used when the matching widget setting is left empty in Jotform.
+  var DEFAULTS = {
+    ServiceOptions: 'PPF, Vinyl, Removal, Other',
+    AddRowLabel: '+ Add Row'
+  };
+  var OTHER = 'Other';
+
+  var hasApi = typeof JFCustomWidget !== 'undefined';
+  var rowsEl = document.getElementById('rows');
+  var addBtn = document.getElementById('add');
+  var services = [];
+  var nextId = 1;
+  var started = false;
+
+  function setting(name) {
+    var v = '';
+    if (hasApi) { try { v = JFCustomWidget.getWidgetSetting(name); } catch (e) { v = ''; } }
+    v = (v === undefined || v === null) ? '' : String(v).trim();
+    return v || DEFAULTS[name];
+  }
+
+  // "|" and line breaks separate fields and rows in the saved answer.
+  function clean(s) { return String(s).replace(/\|/g, '/').replace(/\s+/g, ' ').trim(); }
+
+  function today() {
+    var d = new Date();
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+
+  function makeField(row, key, text, control) {
+    var wrap = document.createElement('div');
+    var label = document.createElement('label');
+    var id = 'f' + (nextId++);
+    wrap.className = 'field';
+    label.textContent = text;
+    label.htmlFor = id;
+    control.id = id;
+    control.setAttribute('data-key', key);
+    wrap.appendChild(label);
+    wrap.appendChild(control);
+    row.appendChild(wrap);
+    return control;
+  }
+
+  function makeInput(type, value) {
+    var el = document.createElement('input');
+    el.type = type;
+    el.value = value || '';
+    return el;
+  }
+
+  function get(row, key) { return row.querySelector('[data-key="' + key + '"]'); }
+
+  function addRow(data) {
+    data = data || { date: today() };
+    var row = document.createElement('fieldset');
+    row.className = 'row';
+
+    var select = document.createElement('select');
+    var list = services.slice();
+    // Keep an old answer even if that service was later removed from the settings.
+    if (data.service && list.indexOf(data.service) === -1) list.push(data.service);
+    select.add(new Option('Please select', ''));
+    list.forEach(function (s) { select.add(new Option(s, s)); });
+    select.value = data.service || '';
+
+    makeField(row, 'service', 'Service', select);
+    var other = makeField(row, 'other', 'Please specify', makeInput('text', data.other));
+    other.maxLength = 200;
+    makeField(row, 'date', 'Date', makeInput('date', data.date));
+    makeField(row, 'start', 'Start Time', makeInput('time', data.start));
+    makeField(row, 'end', 'End Time', makeInput('time', data.end));
+
+    var remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'remove';
+    remove.textContent = 'Remove row';
+    remove.addEventListener('click', function () {
+      rowsEl.removeChild(row);
+      changed();
+    });
+    row.appendChild(remove);
+
+    rowsEl.appendChild(row);
+    toggleOther(row);
+  }
+
+  function toggleOther(row) {
+    get(row, 'other').parentNode.hidden = get(row, 'service').value !== OTHER;
+  }
+
+  function readRow(row) {
+    var service = get(row, 'service').value;
+    return {
+      service: service,
+      other: service === OTHER ? clean(get(row, 'other').value) : '',
+      date: get(row, 'date').value,
+      start: get(row, 'start').value,
+      end: get(row, 'end').value
+    };
+  }
+
+  function allRows() { return Array.prototype.slice.call(rowsEl.children); }
+
+  // One readable line per row. parse() below reads the same format back.
+  function serialize() {
+    return allRows().map(readRow).filter(function (r) {
+      return r.service || r.start || r.end; // the date is pre-filled, so it doesn't count
+    }).map(function (r) {
+      return 'Service: ' + r.service + (r.other ? ' (' + r.other + ')' : '') +
+        ' | Date: ' + r.date + ' | Start: ' + r.start + ' | End: ' + r.end;
+    }).join('\n');
+  }
+
+  function parse(text) {
+    var re = /Service: ([^|]*?) ?\| Date: ?(\d{4}-\d\d-\d\d)? ?\| Start: ?(\d\d:\d\d)? ?\| End: ?(\d\d:\d\d)?/g;
+    var out = [], m;
+    while ((m = re.exec(text || ''))) {
+      var o = /^Other \((.*)\)$/.exec(m[1]);
+      out.push({
+        service: o ? OTHER : m[1], other: o ? o[1] : '',
+        date: m[2] || '', start: m[3] || '', end: m[4] || ''
+      });
+    }
+    return out;
+  }
+
+  function setError(row, key, message) {
+    var wrap = get(row, key).parentNode;
+    var old = wrap.querySelector('.error');
+    if (old) wrap.removeChild(old);
+    wrap.classList.toggle('bad', !!message);
+    get(row, key).setAttribute('aria-invalid', message ? 'true' : 'false');
+    if (message) {
+      var p = document.createElement('p');
+      p.className = 'error';
+      p.textContent = message;
+      wrap.appendChild(p);
+    }
+  }
+
+  function validate() {
+    var ok = true;
+    allRows().forEach(function (row) {
+      var r = readRow(row);
+      var errors = {
+        service: r.service ? '' : 'Choose a service.',
+        other: r.service === OTHER && !r.other ? 'Describe the service.' : '',
+        date: r.date ? '' : 'Enter a date.',
+        start: r.start ? '' : 'Enter a start time.',
+        end: r.end ? '' : 'Enter an end time.'
+      };
+      Object.keys(errors).forEach(function (k) {
+        setError(row, k, errors[k]);
+        if (errors[k]) ok = false;
+      });
+    });
+    resize();
+    return ok;
+  }
+
+  function resize() {
+    if (!hasApi) return;
+    JFCustomWidget.requestFrameResize({ height: document.getElementById('app').offsetHeight + 8 });
+  }
+
+  function changed() {
+    var rows = allRows();
+    rows.forEach(function (row) {
+      row.querySelector('.remove').hidden = rows.length === 1;
+    });
+    if (hasApi) JFCustomWidget.sendData({ value: serialize() });
+    resize();
+  }
+
+  function onEdit(e) {
+    var key = e.target.getAttribute('data-key');
+    if (!key) return;
+    var row = e.target.closest('.row');
+    if (key === 'service') { toggleOther(row); setError(row, 'other', ''); }
+    setError(row, key, '');
+    changed();
+  }
+
+  function start(data) {
+    if (started) return;
+    started = true;
+
+    services = setting('ServiceOptions').split(/[,\n]/).map(clean).filter(Boolean)
+      .filter(function (s) { return s.toLowerCase() !== 'other'; });
+    services.push(OTHER); // always last, always spelled the same way
+    addBtn.textContent = setting('AddRowLabel');
+
+    var saved = parse(data && data.value);
+    if (saved.length) saved.forEach(addRow); else addRow();
+
+    rowsEl.addEventListener('input', onEdit);
+    rowsEl.addEventListener('change', onEdit);
+    addBtn.addEventListener('click', function () { addRow(); changed(); });
+    window.addEventListener('resize', resize);
+
+    if (hasApi) {
+      JFCustomWidget.subscribe('submit', function () {
+        JFCustomWidget.sendSubmit({ valid: validate(), value: serialize() });
+      });
+    }
+    changed();
+  }
+
+  if (hasApi) JFCustomWidget.subscribe('ready', start);
+  // Opened directly in a browser tab (not inside a form): show a preview.
+  if (window.self === window.top) start({});
+})();
+</script>
+</body>
+</html>
