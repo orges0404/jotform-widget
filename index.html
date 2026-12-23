@@ -24,11 +24,12 @@
   input::-webkit-date-and-time-value { text-align: left; }
   /* The browser's own calendar button is stretched over the whole date field,
      so a click anywhere opens the calendar. The icon is drawn as a background. */
-  input[type=date] {
-    position: relative; padding-right: 42px; cursor: pointer;
+  input[type=date], .typed-date {
+    position: relative; padding-right: 42px;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' fill='none' stroke='%2357647e' stroke-width='1.6'%3E%3Crect x='2.5' y='4' width='15' height='13.5' rx='1.5'/%3E%3Cpath d='M2.5 8.5h15M6.5 1.8v4M13.5 1.8v4'/%3E%3C/svg%3E");
     background-repeat: no-repeat; background-position: right 12px center;
   }
+  input[type=date] { cursor: pointer; }
   input[type=date]::-webkit-calendar-picker-indicator {
     position: absolute; top: 0; right: 0; bottom: 0; left: 0;
     width: 100%; height: 100%; margin: 0; padding: 0; opacity: 0; cursor: pointer;
@@ -50,6 +51,21 @@
     .remove { grid-column: 1 / -1; justify-self: start; min-height: 32px; font-size: 13px; }
   }
   @media (min-width: 480px) and (hover: hover) { select, input { font-size: 14px; } }
+  /* Calendar for computers. It stays open while a date is being typed. */
+  #cal { position: absolute; z-index: 5; width: 250px; padding: 8px; background: #fff; border: 1px solid #b8bdc9; box-shadow: 0 4px 12px rgba(0,0,0,.18); font-size: 12px; user-select: none; }
+  #cal[hidden] { display: none; }
+  #cal button { min-height: 0; padding: 0; color: #1b1f2a; background: none; border: 0; font-size: 12px; }
+  #cal .top { display: flex; align-items: center; justify-content: space-between; height: 28px; padding-left: 6px; font-weight: 700; }
+  #cal .top button { width: 28px; height: 28px; font-size: 16px; }
+  #cal .grid { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; }
+  #cal .grid span { line-height: 24px; }
+  #cal .grid button { height: 24px; border-radius: 2px; }
+  #cal button:hover { background: #e8eefb; }
+  #cal .grid .out { color: #6b7280; }
+  #cal .grid .today { outline: 1px solid #1b1f2a; outline-offset: -1px; }
+  #cal .grid .picked { color: #fff; background: #0b69da; font-weight: 700; }
+  #cal .bottom { display: flex; justify-content: space-between; margin-top: 4px; }
+  #cal .bottom button { height: 26px; padding: 0 8px; color: #0b5cc4; }
 </style>
 </head>
 <body>
@@ -57,6 +73,7 @@
   <div id="rows"></div>
   <button type="button" id="add">+ Add Row</button>
 </div>
+<div id="cal" role="dialog" aria-label="Choose a date" hidden></div>
 
 <script src="https://js.jotform.com/JotFormCustomWidget.min.js"></script>
 <script>
@@ -158,6 +175,145 @@
 
   function validTime(v) { return /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : ''; }
 
+  // ---- Date field ----
+  // Phones and tablets use their own date picker. On computers the browser's
+  // calendar ignores typing while it is open, so the field is plain text with
+  // our own calendar below it: click to pick a day, or just type the date.
+  var TYPED_DATES = !!window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches;
+  var calEl = document.getElementById('cal');
+  var calInput = null, calMonth = null;
+
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function isoOf(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function toTyped(iso) { var m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(iso || ''); return m ? m[2] + '/' + m[3] + '/' + m[1] : ''; }
+
+  // "12/23/2026" -> "2026-12-23". Empty when it isn't a real date.
+  function fromTyped(v) {
+    var m = /^(\d\d)\/(\d\d)\/((?:19|20)\d\d)$/.exec(v);
+    if (!m) return '';
+    var d = new Date(+m[3], +m[1] - 1, +m[2]);
+    return d.getMonth() === +m[1] - 1 && d.getDate() === +m[2] ? isoOf(d) : '';
+  }
+
+  function dateOf(row) { var el = get(row, 'date'); return el.type === 'date' ? el.value : fromTyped(el.value); }
+  function setDate(row, iso) { var el = get(row, 'date'); el.value = el.type === 'date' ? iso : toTyped(iso); }
+
+  // Adds slashes and leading zeros while typing: 1/5/2027 or 01052027 -> 01/05/2027.
+  function formatDate(v, done) {
+    v = v.trim();
+    if (!v || /[^\d\/.-]/.test(v)) return v; // anything else is left for validation to catch
+    var iso = /^(\d{4})-(\d\d?)-(\d\d?)$/.exec(v);
+    if (iso) return pad(+iso[2]) + '/' + pad(+iso[3]) + '/' + iso[1];
+    v = v.replace(/[.-]/g, '/');
+    function take(max) { // reads one two-digit part; a slash or a digit above max ends it early
+      var m = /^(\d\d?)(\/*)/.exec(v), one;
+      if (!m) return null;
+      one = m[1].length === 1 || +m[1].charAt(0) > max;
+      var part = one ? '0' + m[1].charAt(0) : m[1];
+      var ended = m[1].length === 2 || m[2] || +m[1] > max;
+      if (!ended) return null;
+      v = v.slice(one ? 1 : 2).replace(/^\/+/, '');
+      return part + '/';
+    }
+    var month = take(1); if (!month) return v;
+    var day = take(3); if (!day) return month + v;
+    var year = v.replace(/\//g, '').slice(0, 4);
+    if (done && year.length === 2) year = '20' + year;
+    return month + day + year;
+  }
+
+  function makeDate(iso) {
+    if (!TYPED_DATES) return makeInput('date', iso);
+    var el = makeInput('text', toTyped(iso));
+    el.className = 'typed-date';
+    el.placeholder = 'MM/DD/YYYY';
+    el.autocomplete = 'off';
+    el.addEventListener('mousedown', function () { el.wasActive = document.activeElement === el; });
+    el.addEventListener('click', function () {
+      if (!el.wasActive) el.select(); // so typing replaces the whole date
+      if (calInput !== el) openCal(el);
+    });
+    el.addEventListener('input', function (e) {
+      var deleting = e.inputType && e.inputType.indexOf('delete') === 0;
+      if (!deleting && el.selectionStart === el.value.length) el.value = formatDate(el.value);
+      if (calInput === el && fromTyped(el.value)) { calMonth = null; drawCal(); }
+    });
+    el.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' || e.key === 'Enter') { el.value = formatDate(el.value, true); closeCal(); changed(); }
+      if (e.key === 'Enter') e.preventDefault();
+    });
+    el.addEventListener('blur', function () { el.value = formatDate(el.value, true); closeCal(); changed(); });
+    return el;
+  }
+
+  function openCal(el) {
+    calInput = el; calMonth = null;
+    drawCal();
+    calEl.hidden = false;
+    var box = el.getBoundingClientRect();
+    calEl.style.top = (box.bottom + window.pageYOffset + 2) + 'px';
+    calEl.style.left = Math.max(4, Math.min(box.left, window.innerWidth - calEl.offsetWidth - 4)) + 'px';
+    resize(); // makes room for the calendar when the list is short
+  }
+
+  function closeCal() {
+    if (!calInput) return;
+    calInput = null;
+    calEl.hidden = true;
+    resize();
+  }
+
+  function pickDate(iso) {
+    var el = calInput;
+    el.value = toTyped(iso);
+    closeCal();
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function drawCal() {
+    var picked = fromTyped(calInput.value), now = today();
+    if (!calMonth) {
+      var base = (picked || now).split('-');
+      calMonth = new Date(+base[0], +base[1] - 1, 1);
+    }
+    calEl.textContent = '';
+    function button(parent, text, label, action, cls) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.tabIndex = -1; b.textContent = text; b.className = cls || '';
+      if (label) b.setAttribute('aria-label', label);
+      b.addEventListener('click', action);
+      parent.appendChild(b);
+    }
+    function box(cls) { var d = document.createElement('div'); d.className = cls; calEl.appendChild(d); return d; }
+    function move(by) { return function () { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + by, 1); drawCal(); }; }
+
+    var top = box('top'), title = document.createElement('span');
+    title.textContent = calMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    top.appendChild(title);
+    var arrows = document.createElement('div'); top.appendChild(arrows);
+    button(arrows, '\u2191', 'Previous month', move(-1));
+    button(arrows, '\u2193', 'Next month', move(1));
+
+    var grid = box('grid');
+    ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].forEach(function (n) {
+      var h = document.createElement('span'); h.textContent = n; grid.appendChild(h);
+    });
+    for (var i = 0; i < 42; i++) {
+      var d = new Date(calMonth.getFullYear(), calMonth.getMonth(), 1 - calMonth.getDay() + i);
+      var iso = isoOf(d);
+      button(grid, String(d.getDate()), d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }),
+        pickDate.bind(null, iso),
+        [d.getMonth() !== calMonth.getMonth() && 'out', iso === now && 'today', iso === picked && 'picked'].filter(Boolean).join(' '));
+    }
+    var bottom = box('bottom');
+    button(bottom, 'Clear', '', pickDate.bind(null, ''));
+    button(bottom, 'Today', '', function () { pickDate(today()); });
+  }
+
+  // Keep the cursor in the date field while the calendar is being used.
+  calEl.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  window.addEventListener('blur', closeCal);
+
   function get(row, key) { return row.querySelector('[data-key="' + key + '"]'); }
 
   function addRow(data) {
@@ -178,7 +334,7 @@
     makeField(row, 'service', 'Service', select);
     var other = makeField(row, 'other', 'Please specify', makeInput('text', data.other));
     other.maxLength = 200;
-    makeField(row, 'date', 'Date', makeInput('date', data.date));
+    makeField(row, 'date', 'Date', makeDate(data.date));
     makeField(row, 'start', 'Start Time', makeTime(data.start));
     makeField(row, 'end', 'End Time', makeTime(data.end));
 
@@ -201,7 +357,7 @@
   function freshenDates() {
     allRows().forEach(function (row) {
       if (row.autoDate && (!get(row, 'service').value || row.autoService) && !get(row, 'start').value && !get(row, 'end').value) {
-        get(row, 'date').value = today();
+        if (dateOf(row) !== today()) setDate(row, today());
       }
     });
   }
@@ -217,7 +373,7 @@
     return {
       service: service,
       other: service === OTHER ? clean(get(row, 'other').value) : '',
-      date: get(row, 'date').value,
+      date: dateOf(row),
       start: validTime(get(row, 'start').value),
       end: validTime(get(row, 'end').value)
     };
@@ -273,7 +429,7 @@
       var errors = {
         service: r.service ? '' : 'Choose a service.',
         other: r.service === OTHER && !r.other ? 'Describe the service.' : '',
-        date: r.date ? '' : 'Enter a date.',
+        date: r.date ? '' : (get(row, 'date').value ? 'Use a real date, as MM/DD/YYYY.' : 'Enter a date.'),
         start: r.start ? '' : timeError(row, 'start', 'Enter a start time.'),
         end: r.end ? '' : timeError(row, 'end', 'Enter an end time.')
       };
@@ -292,7 +448,9 @@
   function resize() {
     if (!isShown()) return;
     if (!hasApi) return;
-    JFCustomWidget.requestFrameResize({ height: document.getElementById('app').offsetHeight + 8 });
+    var height = document.getElementById('app').offsetHeight;
+    if (calInput) height = Math.max(height, calEl.offsetTop + calEl.offsetHeight + 6);
+    JFCustomWidget.requestFrameResize({ height: height + 8 });
   }
 
   function changed() {
