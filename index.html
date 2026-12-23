@@ -40,6 +40,16 @@
   button:focus-visible { outline: 2px solid #4277ff; outline-offset: 2px; }
   #add { padding: 0 18px; color: #fff; background: #252d5b; border: 0; }
   .remove { padding: 0 12px; color: #a81e25; background: none; border: 1px solid #d9a3a6; }
+  /* Desktop: one line per row, like Jotform's own list. Phones keep the stacked layout. */
+  @media (min-width: 480px) {
+    .row { display: grid; grid-template-columns: 1.3fr 1.2fr .9fr .9fr; gap: 0 8px; align-items: start; margin-bottom: 12px; padding-bottom: 12px; }
+    .row.has-other { grid-template-columns: repeat(6, 1fr); }
+    .has-other .field { grid-column: span 2; }
+    .has-other .field:nth-of-type(-n+2) { grid-column: span 3; }
+    .field { margin-bottom: 8px; }
+    .remove { grid-column: 1 / -1; justify-self: start; min-height: 32px; font-size: 13px; }
+  }
+  @media (min-width: 480px) and (hover: hover) { select, input { font-size: 14px; } }
 </style>
 </head>
 <body>
@@ -50,13 +60,20 @@
 
 <script src="https://js.jotform.com/JotFormCustomWidget.min.js"></script>
 <script>
+  // Reading other form fields needs a newer build of Jotform's script. Load it only if it's missing.
+  if (!window.JFCustomWidget || !JFCustomWidget.getFieldsValueById) {
+    document.write('<script src="https://cdn.jotfor.ms/s/umd/latest/for-custom-widgets.js"><\/script>');
+  }
+</script>
+<script>
 (function () {
   'use strict';
 
   // Used when the matching widget setting is left empty in Jotform.
   var DEFAULTS = {
     ServiceOptions: 'PPF, Vinyl, Removal, Other',
-    AddRowLabel: '+ Add Row'
+    AddRowLabel: '+ Add Row',
+    SourceFieldId: '' // e.g. 12 or input_12: a Short Text field holding the services picked elsewhere
   };
   var OTHER = 'Other';
 
@@ -177,19 +194,22 @@
 
     rowsEl.appendChild(row);
     toggleOther(row);
+    return row;
   }
 
   // If the form was left open past midnight, move untouched rows to the new day.
   function freshenDates() {
     allRows().forEach(function (row) {
-      if (row.autoDate && !get(row, 'service').value && !get(row, 'start').value && !get(row, 'end').value) {
+      if (row.autoDate && (!get(row, 'service').value || row.autoService) && !get(row, 'start').value && !get(row, 'end').value) {
         get(row, 'date').value = today();
       }
     });
   }
 
   function toggleOther(row) {
-    get(row, 'other').parentNode.hidden = get(row, 'service').value !== OTHER;
+    var isOther = get(row, 'service').value === OTHER;
+    get(row, 'other').parentNode.hidden = !isOther;
+    row.classList.toggle('has-other', isOther);
   }
 
   function readRow(row) {
@@ -266,7 +286,11 @@
     return ok;
   }
 
+  // False while Jotform hides this section (the widget then has no size).
+  function isShown() { return document.getElementById('app').offsetHeight > 0; }
+
   function resize() {
+    if (!isShown()) return;
     if (!hasApi) return;
     JFCustomWidget.requestFrameResize({ height: document.getElementById('app').offsetHeight + 8 });
   }
@@ -285,9 +309,149 @@
     if (!key) return;
     var row = e.target.closest('.row');
     if (key === 'date') row.autoDate = false;
+    if (key === 'service') row.autoService = null; // the person took over this row
     if (key === 'service') { toggleOther(row); setError(row, 'other', ''); }
     setError(row, key, '');
     changed();
+  }
+
+  // ---- Services picked in another field on the form ----
+
+  var picked = [];       // what that field held last time: [{ service, other }]
+  var lastText = null;
+
+  // Jotform doesn't document the reply format, so accept the likely ones.
+  // Returns null when there is no readable value (then nothing is changed).
+  function readValue(d, id) {
+    if (d === null || d === undefined || typeof d === 'boolean') return null;
+    if (typeof d === 'number') return String(d);
+    if (typeof d === 'string') {
+      if (/^\s*[\[{]/.test(d)) { try { return readValue(JSON.parse(d), id); } catch (e) { return d; } }
+      return d;
+    }
+    if (Array.isArray(d)) {
+      var parts = d.map(function (x) { return readValue(x, id); }).filter(function (x) { return x !== null; });
+      return parts.length ? parts.join(', ') : null;
+    }
+    if ('data' in d) return readValue(d.data, id);
+    if ('value' in d) {
+      if (d.value === null || (Array.isArray(d.value) && !d.value.length)) return '';
+      return readValue(d.value, id);
+    }
+    var key = Object.keys(d).filter(function (k) { return k.replace(/\D/g, '') === id; })[0];
+    return key ? readValue(d[key], id) : null;
+  }
+
+  function findService(name) {
+    return services.filter(function (s) { return s.toLowerCase() === name.toLowerCase(); })[0];
+  }
+
+  // Handles picks joined without commas ("Vinyl Removal"). Null unless the whole text is service names.
+  function splitJoined(text) {
+    var names = services.slice().sort(function (a, b) { return b.length - a.length; });
+    var found = [], rest = text.trim();
+    while (rest) {
+      var hit = names.filter(function (n) { return rest.toLowerCase().indexOf(n.toLowerCase()) === 0; })[0];
+      if (!hit) return null;
+      found.push(hit);
+      rest = rest.slice(hit.length).trim();
+    }
+    return found;
+  }
+
+  function toPicks(text) {
+    var names = [], unknown = [];
+    text.split(/[,;|\n]/).map(clean).filter(Boolean).forEach(function (t) {
+      var match = findService(t);
+      var found = match ? [match] : splitJoined(t);
+      if (found) names = names.concat(found); else unknown.push(t);
+    });
+    // Anything not on the list was typed into that field's own "Other" box.
+    if (unknown.length) names.push(OTHER);
+    return names.filter(function (n, i) { return names.indexOf(n) === i; }).map(function (n) {
+      return { service: n, other: n === OTHER ? unknown.join(', ') : '' };
+    });
+  }
+
+  function setService(row, pick) {
+    get(row, 'service').value = pick.service;
+    get(row, 'other').value = pick.other;
+    row.autoService = pick.service || null;
+    row.autoOther = pick.other;
+    toggleOther(row);
+    setError(row, 'service', '');
+    setError(row, 'other', '');
+  }
+
+  function rowFor(test) { return allRows().filter(test)[0]; }
+
+  function applyPicks(text) {
+    if (text === null || text === lastText) return;
+    lastText = text;
+    var now = toPicks(text), before = picked;
+    picked = now;
+    function missingFrom(list) {
+      return function (p) { return !list.some(function (q) { return q.service === p.service; }); };
+    }
+    var added = now.filter(missingFrom(before));
+    var removed = before.filter(missingFrom(now));
+    function autoRow(p) { return rowFor(function (r) { return r.autoService === p.service; }); }
+
+    // One pick swapped for another: change the service, keep the times.
+    if (added.length === 1 && removed.length === 1) {
+      var swap = autoRow(removed[0]);
+      var exists = rowFor(function (r) { return get(r, 'service').value === added[0].service; });
+      if (swap && !exists) { setService(swap, added[0]); added = []; removed = []; }
+    }
+
+    removed.forEach(function (p) {
+      var row = autoRow(p);
+      if (!row) return;
+      var hasWork = get(row, 'start').value || get(row, 'end').value ||
+        get(row, 'other').value !== (row.autoOther || '');
+      if (hasWork) row.autoService = null; // never throw away something a person typed
+      else if (allRows().length > 1) rowsEl.removeChild(row);
+      else setService(row, { service: '', other: '' });
+    });
+
+    added.forEach(function (p) {
+      if (rowFor(function (r) { return get(r, 'service').value === p.service; })) return;
+      setService(rowFor(function (r) { return !get(r, 'service').value; }) || addRow(), p);
+    });
+
+    // The text typed for "Other" changed.
+    now.forEach(function (p) {
+      var row = p.service === OTHER && autoRow(p);
+      if (row && get(row, 'other').value === (row.autoOther || '') && row.autoOther !== p.other) setService(row, p);
+    });
+
+    changed();
+  }
+
+  function watchSource() {
+    var id = setting('SourceFieldId').replace(/\D/g, '');
+    if (!id || !hasApi) return;
+    var canRead = typeof JFCustomWidget.getFieldsValueById === 'function';
+    var canListen = typeof JFCustomWidget.listenFromField === 'function';
+    if (!canRead && !canListen) { console.warn('[service list] This Jotform script cannot read other fields.'); return; }
+
+    var logged = '';
+    function receive(d) {
+      var raw = JSON.stringify(d);
+      if (raw !== logged) { logged = raw; console.log('[service list] field ' + id + ' sent:', raw); }
+      applyPicks(readValue(d, id));
+    }
+    function read() {
+      if (document.hidden || !isShown()) return;
+      try { JFCustomWidget.getFieldsValueById([id], receive); } catch (e) { console.warn('[service list]', e); }
+    }
+    if (canListen) {
+      ['change', 'keyup'].forEach(function (type) {
+        try { JFCustomWidget.listenFromField('input_' + id, type, canRead ? read : receive); } catch (e) { console.warn('[service list]', e); }
+      });
+    }
+    // Also check regularly, in case a Jotform condition fills the field without firing an event.
+    if (canRead) { read(); setInterval(read, 1500); }
   }
 
   function start(data) {
@@ -308,13 +472,18 @@
     rowsEl.addEventListener('focusin', freshenDates);
     document.addEventListener('visibilitychange', freshenDates);
     window.addEventListener('resize', resize);
+    // Fires when the section is shown, so the height is right straight away.
+    if (window.ResizeObserver) new ResizeObserver(resize).observe(document.getElementById('app'));
 
     if (hasApi) {
       JFCustomWidget.subscribe('submit', function () {
-        JFCustomWidget.sendSubmit({ valid: validate(), value: serialize() });
+        // A hidden, empty section must never block the form (e.g. Tint on a PPF job).
+        var skip = !isShown() && !serialize();
+        JFCustomWidget.sendSubmit({ valid: skip || validate(), value: serialize() });
       });
     }
     changed();
+    watchSource();
   }
 
   if (hasApi) JFCustomWidget.subscribe('ready', start);
